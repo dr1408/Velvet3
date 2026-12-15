@@ -4,7 +4,6 @@ Velvet3PrefsManager *prefsManager;
 
 static NSString *const kVelvetUpdateNotification = @"com.belubruh123.velvet3/updateStyle";
 static NSString *const kVelvetFocusIdentifier    = @"com.belubruh123.velvetFocus";
-static const void *kVelvetResolvedIconKey        = &kVelvetResolvedIconKey;
 
 #pragma mark - Private-state accessors
 //
@@ -38,17 +37,9 @@ static NSString *VelvetIdentifierFor(id controller) {
 /// on iOS 18 the icon is usually a UIImageView inside NCBadgedIconView. Some
 /// communication notifications wrap it in an NCAvatarView first.
 static UIImage *VelvetImageFromImageView(UIImageView *imageView) {
-    if (imageView.image) return imageView.image;
-
-    // Some Notification Center image views are populated directly through
-    // CALayer.contents, leaving UIImageView.image nil even while the icon is visible.
-    id contents = imageView.layer.contents;
-    if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) {
-        return [UIImage imageWithCGImage:(__bridge CGImageRef)contents
-                                  scale:UIScreen.mainScreen.scale
-                            orientation:UIImageOrientationUp];
-    }
-    return nil;
+    // Follow ios18-compat's live UIImageView.image lookup; layer contents can
+    // still display a recycled notification's previous image during a swipe.
+    return imageView.image;
 }
 
 static UIImageView *VelvetPopulatedImageViewIn(UIView *root) {
@@ -101,7 +92,7 @@ static UIView *VelvetAppIconViewIn(id contentView) {
     if (populated) return populated;
 
     // Preserve the old return behaviour for corner-radius handling when no image has
-    // arrived yet. VelvetAppIconIn will retain the last usable image independently.
+    // arrived yet. Colour extraction will wait for a live image instead of reusing one.
     return VLTDescendantOfClass(badgedIconView, @"UIImageView");
 }
 
@@ -117,24 +108,13 @@ static UIImage *VelvetAppIconIn(id contentView) {
     if (![icon isKindOfClass:UIImage.class]) {
         icon = VLTSafePerform(contentView, @selector(subordinateIcon));
     }
-    if ([icon isKindOfClass:UIImage.class]) {
-        objc_setAssociatedObject(contentView, kVelvetResolvedIconKey, icon,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return (UIImage *)icon;
-    }
+    if ([icon isKindOfClass:UIImage.class]) return (UIImage *)icon;
 
     UIView *iconView = VelvetAppIconViewIn(contentView);
     if ([iconView isKindOfClass:UIImageView.class]) {
-        UIImage *resolved = VelvetImageFromImageView((UIImageView *)iconView);
-        if (resolved) {
-            // Swipe/reveal transitions temporarily clear the notification image views.
-            // Keep the last valid icon so a later layout pass cannot repaint gray.
-            objc_setAssociatedObject(contentView, kVelvetResolvedIconKey, resolved,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return resolved;
-        }
+        return VelvetImageFromImageView((UIImageView *)iconView);
     }
-    return objc_getAssociatedObject(contentView, kVelvetResolvedIconKey);
+    return nil;
 }
 
 /// iOS 15 kept this on the controller's content view; iOS 16 moved it onto the short
