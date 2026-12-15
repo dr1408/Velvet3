@@ -1,4 +1,5 @@
 #import "../headers/HeadersTweak.h"
+#import "../headers/UIImage+Private.h"
 
 Velvet3PrefsManager *prefsManager;
 
@@ -96,6 +97,33 @@ static UIView *VelvetAppIconViewIn(id contentView) {
     return VLTDescendantOfClass(badgedIconView, @"UIImageView");
 }
 
+/// A notification view can be laid out before its badge image arrives, or while it
+/// still contains the previous request's image. Resolve app notifications by their
+/// section identifier instead; cache only successful lookups by that identifier.
+static UIImage *VelvetApplicationIconForIdentifier(NSString *identifier) {
+    if (![identifier isKindOfClass:NSString.class] || identifier.length == 0) return nil;
+
+    static NSCache<NSString *, UIImage *> *icons;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        icons = [NSCache new];
+        icons.countLimit = 128;
+    });
+
+    UIImage *icon = [icons objectForKey:identifier];
+    if (icon) return icon;
+
+    SEL lookup = @selector(_applicationIconImageForBundleIdentifier:format:scale:);
+    if (![UIImage respondsToSelector:lookup]) return nil;
+    id result = [UIImage _applicationIconImageForBundleIdentifier:identifier
+                                                          format:0
+                                                           scale:UIScreen.mainScreen.scale];
+    if (![result isKindOfClass:UIImage.class]) return nil;
+    icon = (UIImage *)result;
+    [icons setObject:icon forKey:identifier];
+    return icon;
+}
+
 /// The app icon image, which every "icon" colour type extracts its colour from.
 ///
 /// iOS 15/16 handed this over as `prominentIcon` / `subordinateIcon` on the content
@@ -103,16 +131,24 @@ static UIView *VelvetAppIconViewIn(id contentView) {
 /// more. That single removal is why border, title, message and date colouring all did
 /// nothing on iOS 18 while corner radius kept working: with no icon there is no colour
 /// to extract, and every one of those features defaults to type "icon".
-static UIImage *VelvetAppIconIn(id contentView) {
+static UIImage *VelvetAppIconIn(id contentView, NSString *identifier) {
     id icon = VLTSafePerform(contentView, @selector(prominentIcon));
     if (![icon isKindOfClass:UIImage.class]) {
         icon = VLTSafePerform(contentView, @selector(subordinateIcon));
     }
     if ([icon isKindOfClass:UIImage.class]) return (UIImage *)icon;
 
-    UIView *iconView = VelvetAppIconViewIn(contentView);
-    if ([iconView isKindOfClass:UIImageView.class]) {
-        return VelvetImageFromImageView((UIImageView *)iconView);
+    // A nonempty section identifier names the current request. Never fall back to a
+    // recycled badge/avatar view for it: that can colour one app as another.
+    icon = VelvetApplicationIconForIdentifier(identifier);
+    if ([icon isKindOfClass:UIImage.class]) return (UIImage *)icon;
+    if (identifier.length) return nil;
+
+    // System notifications without an app section can still expose a live badge.
+    id badgedIconView = VLTIvar(contentView, @"badgedIconView");
+    id badge = VLTSafePerform(badgedIconView, NSSelectorFromString(@"subordinateIconView"));
+    if ([badge isKindOfClass:UIImageView.class]) {
+        return VelvetImageFromImageView((UIImageView *)badge);
     }
     return nil;
 }
@@ -167,7 +203,7 @@ static void VelvetReconResolutionReport(id controller, UIView *view, UIView *vel
         VLTReconNote(@"  prominentIcon           %@", VLTDescribe(VLTSafePerform(contentView, @selector(prominentIcon))));
         VLTReconNote(@"  subordinateIcon         %@", VLTDescribe(VLTSafePerform(contentView, @selector(subordinateIcon))));
         VLTReconNote(@"  appIconView             %@", VLTDescribe(VelvetAppIconViewIn(contentView)));
-        UIImage *resolvedIcon = VelvetAppIconIn(contentView);
+        UIImage *resolvedIcon = VelvetAppIconIn(contentView, VelvetIdentifierFor(controller));
         VLTReconNote(@"  resolved appIcon        %@ %@", VLTDescribe(resolvedIcon),
                      resolvedIcon ? NSStringFromCGSize(resolvedIcon.size) : @"");
         Velvet3Colorizer *probe = [[Velvet3Colorizer alloc] initWithIdentifier:VelvetIdentifierFor(controller)];
@@ -276,7 +312,7 @@ static CGFloat VelvetCornerRadiusFor(NSString *identifier, CGFloat containerHeig
     if (!contentView) return;
 
     Velvet3Colorizer *colorizer = [[Velvet3Colorizer alloc] initWithIdentifier:VelvetIdentifierFor(self)];
-    colorizer.appIcon = VelvetAppIconIn(contentView);
+    colorizer.appIcon = VelvetAppIconIn(contentView, VelvetIdentifierFor(self));
 
     // dateLabel and the icon view are not fully built until after layout, hence doing
     // these two here rather than in velvetUpdateStyle.
@@ -302,7 +338,7 @@ static CGFloat VelvetCornerRadiusFor(NSString *identifier, CGFloat containerHeig
     self.velvetView.frame = material.frame;
 
     Velvet3Colorizer *colorizer = [[Velvet3Colorizer alloc] initWithIdentifier:identifier];
-    colorizer.appIcon = VelvetAppIconIn(contentView);
+    colorizer.appIcon = VelvetAppIconIn(contentView, identifier);
 
     CGFloat radius = VelvetCornerRadiusFor(identifier, material.frame.size.height);
     BOOL continuous = radius < material.frame.size.height / 2;
